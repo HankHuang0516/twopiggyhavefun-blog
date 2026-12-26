@@ -49,7 +49,7 @@ For posts with an `address` but no `location`:
 
 ### 3. Managing Articles via UI
 Access the visual management interface at `/editor/`:
-- **Auth**: Use the configured `AUTH_PASSWORD` (default: `asasas123`).
+- **Auth**: 看 Railway 變數 `AUTH_PASSWORD`；沒設定時後台關閉。
 - **Features**: List, search, edit Markdown, and "Deploy" (triggers Git push).
 
 ## SEO and Content Guidelines
