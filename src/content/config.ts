@@ -1,10 +1,11 @@
 import { defineCollection, z } from 'astro:content';
+import { cleanImageUrl } from '../utils/images.mjs';
 
 const posts = defineCollection({
     schema: z.object({
         title: z.string(),
         date: z.string().or(z.date()),
-        cover: z.string().optional(),
+        cover: z.string().optional().transform(cleanImageUrl), // 不是網址就當成沒有封面
         tags: z.array(z.string()).optional(),
         category: z.string().optional(), // 個人分類 from Pixnet
         originalUrl: z.string().optional(),
