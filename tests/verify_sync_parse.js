@@ -50,4 +50,9 @@ test('列表標題的 &amp; 還原成 &，空白標題略過', () => {
     assert.deepStrictEqual(
         parsePixnetArticles('<a href="https://lolwarden.pixnet.net/blog/posts/1">&nbsp;&nbsp;</a>'), []);
 });
+test('日期取自原文，抓不到就是 null', () => {
+    const dateOf = html => { console.log = () => {}; try { return parseArticleContent(html).date; } finally { console.log = log; } };
+    assert.strictEqual(dateOf(january), '2026-01-23T05:27:10.000Z');
+    assert.strictEqual(dateOf(page([])), null);
+});
 log('同步解析測試全部通過');
