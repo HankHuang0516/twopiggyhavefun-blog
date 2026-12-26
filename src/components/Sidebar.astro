@@ -1,6 +1,6 @@
 ---
 // Sidebar Component - Complete Pixnet Category Structure
-import { getCollection } from 'astro:content';
+import { getPosts } from '../utils/collection';
 import SearchWidget from './SearchWidget.astro';
 import { 
     getCategorySlug,
@@ -23,7 +23,7 @@ function fixImagePath(src: string | undefined): string {
 }
 
 // Get all posts sorted by date
-const allPosts = (await getCollection('posts')).filter(p => p.data);
+const allPosts = await getPosts();
 allPosts.sort((a, b) => {
     if (!a.data?.date || !b.data?.date) return 0;
     return new Date(b.data.date).valueOf() - new Date(a.data.date).valueOf();

@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert';
 import fs from 'node:fs';
-import { cleanImageUrl, cleanImageTags, rehypeCleanImages } from '../src/utils/images.mjs';
+import { cleanImageUrl, cleanImageTags, rehypeCleanImages, removeDeadImages } from '../src/utils/images.mjs';
 
 const photo = 'https://live.staticflickr.com/1/2_h.jpg';
 const embed = `<a data-flickr-embed="true" href="https://www.flickr.com/photos/x/2/" title="t"><img src="${photo}" width="7" height="9" alt="t"/></a>`;
@@ -24,6 +24,12 @@ assert.strictEqual(cleanImageTags(embed), embed);
 assert.strictEqual(cleanImageTags(`<p><img src="${escaped}" alt="" width="300"></p>`), `<p><img src="${photo}" alt="" width="300"></p>`);
 assert.strictEqual(cleanImageTags('<p>前<img src="無標題" alt="">後</p>'), '<p>前後</p>');
 
+for (const p of ['https:', 'http:', '']) {
+    assert.strictEqual(cleanImageTags(`<span>好吃<img src="${p}//s.pixfs.net/a/038.gif" alt="x > y">喔</span>`), '<span>好吃喔</span>');
+}
+const otherHosts = '<img src="https://pimg.1px.tw/s.pixfs.net/a.jpg"><img src="https://panel.pixfs.net/a.gif">';
+assert.strictEqual(cleanImageTags(otherHosts), otherHosts);
+
 const img = src => ({ type: 'element', tagName: 'img', properties: { src }, children: [] });
 const tree = { type: 'root', children: [img(`${photo}?p=100%`), img(encodeURI(embed)), img('%E0%A4%A'), { type: 'raw', value: `<img src="${escaped}">` }] };
 rehypeCleanImages()(tree);
@@ -31,7 +37,7 @@ assert.deepStrictEqual(tree.children.map(n => n.value || n.properties.src), [`${
 
 const posts = new URL('../src/content/posts/', import.meta.url);
 const broken = fs.readdirSync(posts).filter(f => f.endsWith('.md')).filter(f => {
-    const text = fs.readFileSync(new URL(f, posts), 'utf8');
+    const text = removeDeadImages(fs.readFileSync(new URL(f, posts), 'utf8'));
     return cleanImageTags(text) !== text;
 });
 assert.deepStrictEqual(broken, [], `圖片網址不對的文章: ${broken.join(', ')}`);

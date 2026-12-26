@@ -1,12 +1,12 @@
 ---
 import Layout from '../layouts/Layout.astro';
-import { getCollection } from 'astro:content';
+import { getPosts } from '../utils/collection';
 
 const { q } = Astro.url.searchParams;
 const query = q || '';
 
 // Get all posts
-const allPosts = await getCollection('posts');
+const allPosts = await getPosts();
 const posts = allPosts.filter(p => p.data);
 
 // Client-side search logic will happen in the script below
