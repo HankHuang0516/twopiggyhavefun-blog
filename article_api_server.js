@@ -240,6 +240,8 @@ app.get('/api/auth/callback', (req, res) => {
 
 // 取得相簿列表
 app.get('/api/flickr/albums', (req, res) => {
+    if (!checkAuth(req, res)) return;
+
     if (!oauthTokens.accessToken) return res.status(401).json({ error: '尚未授權 Flickr (需 OAuth)' });
 
     let url = `https://api.flickr.com/services/rest/?method=flickr.photosets.getList&api_key=${process.env.FLICKR_API_KEY}&format=json&nojsoncallback=1&primary_photo_extras=url_m`;
@@ -266,6 +268,8 @@ app.get('/api/flickr/albums', (req, res) => {
 
 // 取得最近相片
 app.get('/api/flickr/recent', (req, res) => {
+    if (!checkAuth(req, res)) return;
+
     if (!oauthTokens.accessToken) return res.status(401).json({ error: '尚未授權 Flickr (需 OAuth)' });
 
     let url = `https://api.flickr.com/services/rest/?method=flickr.people.getPublicPhotos&api_key=${process.env.FLICKR_API_KEY}&format=json&nojsoncallback=1&extras=url_m,url_o,date_upload`;
@@ -283,6 +287,8 @@ app.get('/api/flickr/recent', (req, res) => {
 
 // 取得單一相簿內容 (Proxy)
 app.get('/api/flickr/album/:id/photos', (req, res) => {
+    if (!checkAuth(req, res)) return;
+
     const { id } = req.params;
 
     // 如果沒有 Token，嘗試用公開 API (但不保證能讀取)
