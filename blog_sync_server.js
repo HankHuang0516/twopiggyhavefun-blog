@@ -253,11 +253,12 @@ function parsePixnetArticles(html) {
             let match;
             const seen = new Set();
             while ((match = regex.exec(html)) !== null) {
-                const [_, link, id, title] = match;
-                if (!seen.has(id) && !title.includes('繼續閱讀')) {
+                const [_, link, id, rawTitle] = match;
+                const title = decodeHtml(rawTitle).trim();
+                if (title && !seen.has(id) && !title.includes('繼續閱讀')) {
                     seen.add(id);
                     articles.push({
-                        id, link, title: title.trim(),
+                        id, link, title,
                         category: 'travel',
                         date: new Date().toISOString(),
                         tags: []
@@ -270,6 +271,32 @@ function parsePixnetArticles(html) {
     }
 
     return articles.slice(0, CONFIG.maxArticlesPerSync);
+}
+
+/**
+ * 把從 HTML 原始碼抓下來的文字還原一次（&amp; → &），不然標題會在網站上露出 &amp;
+ */
+function decodeHtml(text) {
+    return text ? cheerio.load('')('<textarea>').html(text).text() : text;
+}
+
+/**
+ * 只取這篇文章自己的標籤。
+ * 頁面旁邊的「最新文章／熱門文章」也帶著各篇的標籤，所以不可以掃整頁：
+ * 沒有標籤的文章會因此掛上別篇的標籤（2026-01 有 9 頁是這樣來的）。
+ */
+function extractOwnTags(html) {
+    const $ = cheerio.load(html);
+    const clean = list => [...new Set(list.map(t => (t || '').trim()).filter(Boolean))];
+
+    // 文章底部的「文章標籤」區塊：有這個區塊就以它為準，空的就是沒有標籤
+    const footer = $('.tag-container.article-keyword');
+    if (footer.length > 0) {
+        return clean(footer.first().find('a[data-tag]').map((i, el) => $(el).attr('data-tag')).get());
+    }
+
+    // 頁面沒有那個區塊時，用這篇的 meta keywords；沒有標籤的文章不會有這個 meta
+    return clean(($('meta[name="keywords"]').first().attr('content') || '').split(','));
 }
 
 /**
@@ -291,29 +318,11 @@ function parseArticleContent(html) {
     const coverMatch = html.match(/<meta[^>]*property="og:image"[^>]*content="([^"]+)"/i) ||
         html.match(/<meta[^>]*content="([^"]+)"[^>]*property="og:image"/i);
     if (coverMatch) {
-        result.cover = coverMatch[1];
+        result.cover = decodeHtml(coverMatch[1]);
     }
 
-    // 2. 從 RSC 資料中提取標籤 (優先)
-    // Pixnet 使用 Next.js RSC，標籤在 self.__next_f.push() 中
-    // 格式: "tags":[{"id":8925,"name":"台北約會餐廳"},...]
-    const rscTagMatch = html.match(/\\?"tags\\?":\s*\[\s*\{[^[\]]*?"name\\?":\s*\\?"([^"\\]+)\\?"/);
-    if (rscTagMatch) {
-        // 找到 RSC 格式，提取所有標籤
-        const rscTagsRegex = /\\?"tags\\?":\s*\[((?:\{[^{}]*\},?\s*)*)\]/g;
-        let rscMatch;
-        while ((rscMatch = rscTagsRegex.exec(html)) !== null) {
-            const tagsJson = rscMatch[1];
-            // 從 JSON 中提取標籤名稱
-            const nameMatches = tagsJson.matchAll(/\\?"name\\?":\s*\\?"([^"\\]+)\\?"/g);
-            for (const m of nameMatches) {
-                const tag = m[1].trim();
-                if (tag && !result.tags.includes(tag)) {
-                    result.tags.push(tag);
-                }
-            }
-        }
-    }
+    // 2. 提取這篇文章自己的標籤
+    result.tags = extractOwnTags(html);
 
     // 3. 提取個人分類 (優先從 RSC 資料，保留中文原始名稱)
     const rscCategoryMatch = html.match(/\\?"category\\?":\s*\{[^{}]*?"name\\?":\s*\\?"([^"\\]+)\\?"/);
@@ -323,21 +332,7 @@ function parseArticleContent(html) {
         // Fallback: 從 HTML 連結提取
         const categoryMatch = html.match(/<a[^>]*href="[^"]*\/blog\/category\/[^"]*"[^>]*>([^<]+)<\/a>/i);
         if (categoryMatch) {
-            result.category = categoryMatch[1].trim();
-        }
-    }
-
-    // 4. Fallback: 從 HTML tag 連結提取標籤
-    if (result.tags.length === 0) {
-        const tagRegex = /<a[^>]*href="[^"]*\/blog\/tag\/[^"]*"[^>]*>([^<]+)<\/a>/gi;
-        let tagMatch;
-        const seenTags = new Set();
-        while ((tagMatch = tagRegex.exec(html)) !== null) {
-            const tag = tagMatch[1].trim();
-            if (tag && !seenTags.has(tag)) {
-                seenTags.add(tag);
-                result.tags.push(tag);
-            }
+            result.category = decodeHtml(categoryMatch[1]).trim();
         }
     }
 
@@ -485,7 +480,7 @@ function parseArticleContent(html) {
     if (!result.cover && contentHtml) {
         const firstImgMatch = contentHtml.match(/<img[^>]*src="([^"]+)"/i);
         if (firstImgMatch) {
-            result.cover = firstImgMatch[1];
+            result.cover = decodeHtml(firstImgMatch[1]);
         }
     }
 
@@ -505,24 +500,15 @@ function parseArticleContent(html) {
     // 9. 提取營業時間（可選）
     const hoursMatch = contentHtml.match(/營業時間[：:]\s*([^\n<]+)/);
     if (hoursMatch) {
-        result.businessHours = hoursMatch[1].trim();
+        result.businessHours = decodeHtml(hoursMatch[1]).trim();
     }
 
     // 10. 提取地址
     const addressMatch = html.match(/(?:地址|店址|地點|位置|Add|Address)[：:]\s*([^<>\n\r]+)/i);
     if (addressMatch) {
-        let addr = cleanAddress(addressMatch[1]);
+        let addr = cleanAddress(decodeHtml(addressMatch[1]));
         if (addr.length >= 3 && addr.length <= 100 && !/^\d+\./.test(addr)) {
             result.address = addr;
-        }
-    }
-
-    // Extract Tags from meta keywords (New Fix)
-    const keywordsMatch = html.match(/<meta name="keywords" content="([^"]+)"/i);
-    if (keywordsMatch) {
-        const metaTags = keywordsMatch[1].split(',').map(t => t.trim()).filter(t => t);
-        if (metaTags.length > 0) {
-            result.tags = metaTags;
         }
     }
 
@@ -567,12 +553,12 @@ function createArticle(data) {
         '---',
         `title: ${JSON.stringify(title)}`,
         `date: "${formattedDate}"`,
-        `cover: "${cover || ''}"`,
+        `cover: ${JSON.stringify(cover || '')}`,
         `tags: ${JSON.stringify(tagList)}`,
         `originalUrl: "${link}"`,
         `businessHours: ${businessHours ? JSON.stringify(businessHours) : 'null'}`,
-        `category: "${category || ''}"`,
-        address ? `address: "${address}"` : null,
+        `category: ${JSON.stringify(category || '')}`,
+        address ? `address: ${JSON.stringify(address)}` : null,
         lat ? `lat: ${lat}` : null,
         lng ? `lng: ${lng}` : null,
         '---'
@@ -873,5 +859,5 @@ if (require.main === module) {
         startServer();
     }
 } else {
-    module.exports = { syncArticles, startServer };
+    module.exports = { syncArticles, startServer, parsePixnetArticles, parseArticleContent };
 }
