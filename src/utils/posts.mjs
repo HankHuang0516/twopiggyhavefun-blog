@@ -9,6 +9,13 @@ export const internalTagRedirects = Object.fromEntries(
     Object.entries(OLD_TAG_PAGES).flatMap(([tag, pages]) =>
         Array.from({ length: pages }, (_, i) => [`/category/${tag}${i ? `/${i + 1}` : ''}`, '/'])));
 
+/** 同一篇匯入兩次：舊編號 → 新編號 */
+export const DUPLICATE_POSTS = Object.fromEntries(
+    ['225049611', '225077269', '225105183', '226941862', '227144089'].map(id => [id, `12${id}`]));
+
+export const duplicatePostRedirects = Object.fromEntries(
+    Object.entries(DUPLICATE_POSTS).map(([old, current]) => [`/posts/${old}`, `/posts/${current}`]));
+
 const CHARS_PER_MINUTE = 400;
 
 /** 讀者真的會讀到的字數：中日文一字算一字，英文和數字一個詞算一字 */

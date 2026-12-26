@@ -5,11 +5,15 @@
 const ENTITIES = { '&quot;': '"', '&#34;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>', '&amp;': '&' };
 const decode = text => text.replace(/&(?:quot|#34|#39|lt|gt|amp);/g, e => ENTITIES[e]);
 
-/** 可以用的圖片網址；不是網址就回 undefined */
+/** 痞客邦已停用的舊表情圖主機，上面的圖全部連不到 */
+const DEAD_IMAGE = /^(?:https?:)?\/\/s\.pixfs\.net\//i;
+
+/** 可以用的圖片網址；不是網址或主機已停用就回 undefined */
 export function cleanImageUrl(value) {
     const url = (value || '').trim();
     const embedded = /<img[^>]*?\ssrc=["']([^"']+)["']/i.exec(decode(url))?.[1];
     const candidate = embedded || url;
+    if (DEAD_IMAGE.test(candidate)) return undefined;
     return /^(https?:\/\/|\/|data:image\/)[^\s<>"]+$/i.test(candidate) ? candidate : undefined;
 }
 
@@ -17,13 +21,18 @@ export function cleanImageUrl(value) {
 const IMG_TAG = /<img(?:\s+[^\s"'<>=/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?)*\s*\/?>/gi;
 const SRC = /(\ssrc\s*=\s*)("[^"]*"|'[^']*'|[^\s"'<>]+)/i;
 
+const srcOf = tag => SRC.exec(tag)?.[2].replace(/^["']|["']$/g, '').trim();
+
+/** 只拿掉停用主機的 <img> */
+export const removeDeadImages = html => html.replace(IMG_TAG, tag => (DEAD_IMAGE.test(srcOf(tag)) ? '' : tag));
+
 /** 修正一段 HTML 裡的 <img>；正常的標籤原封不動 */
 export function cleanImageTags(html) {
     return html.replace(IMG_TAG, tag => {
-        const src = SRC.exec(tag)?.[2].replace(/^["']|["']$/g, '');
+        const src = srcOf(tag);
         if (src === undefined) return tag;
         const url = cleanImageUrl(src);
-        if (url === src.trim()) return tag;
+        if (url === src) return tag;
         return url ? tag.replace(SRC, (_, name) => `${name}"${url}"`) : '';
     });
 }

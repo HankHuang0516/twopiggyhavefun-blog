@@ -1,7 +1,7 @@
 ---
 import Layout from '../../layouts/Layout.astro';
 import Sidebar from '../../components/Sidebar.astro';
-import { getCollection } from 'astro:content';
+import { getPosts } from '../../utils/collection';
 import { 
     categorizePost, 
     isForeignTravel, 
@@ -21,7 +21,7 @@ const BASE_URL = '';
 
 // Generate paths manually to avoid "paginate" helper quirks with [...slug]
 export async function getStaticPaths() {
-    const allPosts = (await getCollection('posts')).filter(p => p.data);
+    const allPosts = await getPosts();
     // Sort: pinned first, then date desc
     allPosts.sort((a, b) => {
         const pa = a.data?.pinned ? 1 : 0;
