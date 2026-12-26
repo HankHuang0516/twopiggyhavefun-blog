@@ -4,6 +4,7 @@ import Layout from '../../layouts/Layout.astro';
 import Sidebar from '../../components/Sidebar.astro';
 import PostCard from '../../components/PostCard.astro';
 import BusinessStatus from '../../components/BusinessStatus.astro';
+import { readingStats } from '../../utils/posts.mjs';
 import { getCategorySlug, SIDEBAR_CATEGORIES, slugify } from '../../utils/categories';
 
 export async function getStaticPaths() {
@@ -38,10 +39,7 @@ export async function getStaticPaths() {
 const { post, prevPost, nextPost, relatedPosts } = Astro.props;
 const { Content, headings } = await post.render();
 
-// Calculate Reading Time (Chinese = ~300-500 chars/min, Code blocks handled roughly)
-const textContent = post.body || "";
-const wordCount = textContent.length;
-const readingTime = Math.ceil(wordCount / 400); // 400 chars per minute average
+const { words: wordCount, minutes: readingTime } = readingStats(post.body);
 
 const safeDate = post.data.date ? new Date(post.data.date) : new Date();
 const formattedDate = safeDate.toLocaleDateString('zh-TW', {
