@@ -603,7 +603,7 @@ import { PIXNET_CATEGORY_HIERARCHY } from '../utils/categories';
         els.flickrAlbumView.style.display = 'none';
         
         try {
-            const res = await fetch(`${API_BASE}/api/flickr/recent`);
+            const res = await fetch(`${API_BASE}/api/flickr/recent`, { headers: getHeaders() });
             const data = await res.json();
             if (data.error) throw new Error(data.error);
             
@@ -622,7 +622,7 @@ import { PIXNET_CATEGORY_HIERARCHY } from '../utils/categories';
         els.flickrAlbumView.style.display = 'none';
         
         try {
-            const res = await fetch(`${API_BASE}/api/flickr/albums`);
+            const res = await fetch(`${API_BASE}/api/flickr/albums`, { headers: getHeaders() });
             const data = await res.json();
              if (data.error) throw new Error(data.error);
              
@@ -653,8 +653,9 @@ import { PIXNET_CATEGORY_HIERARCHY } from '../utils/categories';
         els.backToAlbums.innerText = `< 回到相簿列表 (${title})`;
         
         try {
-            const res = await fetch(`${API_BASE}/api/flickr/album/${albumId}/photos`);
+            const res = await fetch(`${API_BASE}/api/flickr/album/${albumId}/photos`, { headers: getHeaders() });
             const data = await res.json();
+            if (data.error) throw new Error(data.error);
             
             const photos = data.photoset && data.photoset.photo ? data.photoset.photo : [];
             renderPhotos(photos, els.flickrAlbumGrid);
