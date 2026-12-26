@@ -7,12 +7,14 @@ import assert from 'node:assert';
 import { visibleTags, internalTagRedirects, readingStats } from '../src/utils/posts.mjs';
 
 assert.deepStrictEqual(visibleTags(['pixnet', '台北', 'Unread', '住宿']), ['台北', '住宿']);
+assert.deepStrictEqual(visibleTags(['請點這', 'FB粉絲團', '網路購物網', '開箱']), ['開箱']);
 assert.strictEqual(visibleTags(undefined), undefined);
 
 assert.strictEqual(internalTagRedirects['/category/pixnet'], '/');
 assert.strictEqual(internalTagRedirects['/category/pixnet/64'], '/');
 assert.strictEqual(internalTagRedirects['/category/unread/59'], '/');
-assert.strictEqual(Object.keys(internalTagRedirects).length, 64 + 59);
+assert.strictEqual(internalTagRedirects['/category/fb粉絲團'], '/');
+assert.strictEqual(Object.keys(internalTagRedirects).length, 64 + 59 + 3);
 
 const words = text => readingStats(text).words;
 assert.strictEqual(words('今天去吃飯，很好吃。'), 8);

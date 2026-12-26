@@ -1,10 +1,10 @@
-/** 匯入時留下的內部標籤，不給讀者看，也不產生分類頁 */
-export const INTERNAL_TAGS = ['pixnet', 'unread', 'pixnet-sync', 'auto-imported'];
+/** 匯入時留下的標籤和誤抓的連結文字，不給讀者看，也不產生分類頁（一律小寫） */
+export const INTERNAL_TAGS = ['pixnet', 'unread', 'pixnet-sync', 'auto-imported', '請點這', 'fb粉絲團', '網路購物網'];
 
 export const visibleTags = tags => tags?.filter(tag => !INTERNAL_TAGS.includes(tag.trim().toLowerCase()));
 
 /** 舊的內部標籤分類頁（含分頁）轉到首頁；頁數是移除前實際有的 */
-const OLD_TAG_PAGES = { pixnet: 64, unread: 59 };
+const OLD_TAG_PAGES = { pixnet: 64, unread: 59, 請點這: 1, fb粉絲團: 1, 網路購物網: 1 };
 export const internalTagRedirects = Object.fromEntries(
     Object.entries(OLD_TAG_PAGES).flatMap(([tag, pages]) =>
         Array.from({ length: pages }, (_, i) => [`/category/${tag}${i ? `/${i + 1}` : ''}`, '/'])));
