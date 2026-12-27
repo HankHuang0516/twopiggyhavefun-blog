@@ -2,12 +2,12 @@
  * Pixnet Blog Sync Server
  * 
  * 全自動部落格同步伺服器：
- * 1. 定時檢查 Pixnet 新文章並自動同步
+ * 1. 檢查 Pixnet 新文章並同步
  * 2. 提供 API 手動新增文章
- * 3. 可選擇自動 git push 部署
- * 
- * 啟動方式: node blog_sync_server.js
- * 預設埠號: 3456
+ * 3. 可選擇 git push 部署
+ *
+ * 被載入、不帶參數執行、沒給 --sync 時都只空跑，不寫檔也不推送。
+ * 用法見檔案最下面的 USAGE。預設埠號: 3456
  */
 
 const http = require('http');
@@ -30,7 +30,7 @@ const CONFIG = {
     // 同步設定
     syncIntervalMinutes: 60,  // 每60分鐘檢查一次
     maxArticlesPerSync: 10,   // 每次最多同步10篇
-    autoDeploy: true,         // 是否自動 git push
+    requestDelayMs: Number(process.env.SYNC_DELAY_MS ?? 1500), // 每篇之間的間隔
 
     // 同步時間 (24小時制)
     scheduledHour: 21,        // 晚上9點
@@ -237,7 +237,7 @@ function parsePixnetArticles(html) {
                             link: post.post_url,
                             title: post.title,
                             category: post.category?.name || 'travel',
-                            date: post.published_at ? new Date(post.published_at * 1000).toISOString() : new Date().toISOString(),
+                            date: post.published_at ? new Date(post.published_at * 1000).toISOString() : null,
                             tags: post.tags?.map(t => t.name) || []
                         });
                     }
@@ -253,13 +253,14 @@ function parsePixnetArticles(html) {
             let match;
             const seen = new Set();
             while ((match = regex.exec(html)) !== null) {
-                const [_, link, id, title] = match;
-                if (!seen.has(id) && !title.includes('繼續閱讀')) {
+                const [_, link, id, rawTitle] = match;
+                const title = decodeHtml(rawTitle).trim();
+                if (title && !seen.has(id) && !title.includes('繼續閱讀')) {
                     seen.add(id);
                     articles.push({
-                        id, link, title: title.trim(),
+                        id, link, title,
                         category: 'travel',
-                        date: new Date().toISOString(),
+                        date: null, // 列表頁沒有日期，到文章頁再抓
                         tags: []
                     });
                 }
@@ -273,6 +274,46 @@ function parsePixnetArticles(html) {
 }
 
 /**
+ * 把從 HTML 原始碼抓下來的文字還原一次（&amp; → &），不然標題會在網站上露出 &amp;
+ */
+function decodeHtml(text) {
+    return text ? cheerio.load('')('<textarea>').html(text).text() : text;
+}
+
+/**
+ * 只取這篇文章自己的標籤。
+ * 頁面旁邊的「最新文章／熱門文章」也帶著各篇的標籤，所以不可以掃整頁：
+ * 沒有標籤的文章會因此掛上別篇的標籤（2026-01 有 9 頁是這樣來的）。
+ */
+function extractOwnTags(html) {
+    const $ = cheerio.load(html);
+    const clean = list => [...new Set(list.map(t => (t || '').trim()).filter(Boolean))];
+
+    // 文章底部的「文章標籤」區塊：有這個區塊就以它為準，空的就是沒有標籤
+    const footer = $('.tag-container.article-keyword');
+    if (footer.length > 0) {
+        return clean(footer.first().find('a[data-tag]').map((i, el) => $(el).attr('data-tag')).get());
+    }
+
+    // 頁面沒有那個區塊時，用這篇的 meta keywords；沒有標籤的文章不會有這個 meta
+    return clean(($('meta[name="keywords"]').first().attr('content') || '').split(','));
+}
+
+/**
+ * 這篇的發表日期；抓不到就回 null，不可以用當下時間代替。
+ */
+function extractPublishedDate(html) {
+    const $ = cheerio.load(html);
+    const candidates = $('script[type="application/ld+json"]').map((i, el) => {
+        try { return JSON.parse($(el).html()).datePublished; } catch (e) { return null; }
+    }).get();
+    candidates.push($('meta[property$="article:published_time"]').first().attr('content'));
+
+    const found = candidates.find(d => d && !isNaN(new Date(d)));
+    return found ? new Date(found).toISOString() : null;
+}
+
+/**
  * 從文章頁面提取完整內容、標籤、分類、封面圖
  * 支援 Next.js RSC (React Server Components) 格式
  * 格式參考 migrate_missing_posts.js
@@ -281,6 +322,7 @@ function parseArticleContent(html) {
     const result = {
         category: '',
         tags: [],
+        date: null,
         contentHtml: '',  // 保留原始 HTML
         cover: '',        // 封面圖片
         images: [],
@@ -291,29 +333,12 @@ function parseArticleContent(html) {
     const coverMatch = html.match(/<meta[^>]*property="og:image"[^>]*content="([^"]+)"/i) ||
         html.match(/<meta[^>]*content="([^"]+)"[^>]*property="og:image"/i);
     if (coverMatch) {
-        result.cover = coverMatch[1];
+        result.cover = decodeHtml(coverMatch[1]);
     }
 
-    // 2. 從 RSC 資料中提取標籤 (優先)
-    // Pixnet 使用 Next.js RSC，標籤在 self.__next_f.push() 中
-    // 格式: "tags":[{"id":8925,"name":"台北約會餐廳"},...]
-    const rscTagMatch = html.match(/\\?"tags\\?":\s*\[\s*\{[^[\]]*?"name\\?":\s*\\?"([^"\\]+)\\?"/);
-    if (rscTagMatch) {
-        // 找到 RSC 格式，提取所有標籤
-        const rscTagsRegex = /\\?"tags\\?":\s*\[((?:\{[^{}]*\},?\s*)*)\]/g;
-        let rscMatch;
-        while ((rscMatch = rscTagsRegex.exec(html)) !== null) {
-            const tagsJson = rscMatch[1];
-            // 從 JSON 中提取標籤名稱
-            const nameMatches = tagsJson.matchAll(/\\?"name\\?":\s*\\?"([^"\\]+)\\?"/g);
-            for (const m of nameMatches) {
-                const tag = m[1].trim();
-                if (tag && !result.tags.includes(tag)) {
-                    result.tags.push(tag);
-                }
-            }
-        }
-    }
+    // 2. 提取這篇文章自己的標籤
+    result.tags = extractOwnTags(html);
+    result.date = extractPublishedDate(html);
 
     // 3. 提取個人分類 (優先從 RSC 資料，保留中文原始名稱)
     const rscCategoryMatch = html.match(/\\?"category\\?":\s*\{[^{}]*?"name\\?":\s*\\?"([^"\\]+)\\?"/);
@@ -323,21 +348,7 @@ function parseArticleContent(html) {
         // Fallback: 從 HTML 連結提取
         const categoryMatch = html.match(/<a[^>]*href="[^"]*\/blog\/category\/[^"]*"[^>]*>([^<]+)<\/a>/i);
         if (categoryMatch) {
-            result.category = categoryMatch[1].trim();
-        }
-    }
-
-    // 4. Fallback: 從 HTML tag 連結提取標籤
-    if (result.tags.length === 0) {
-        const tagRegex = /<a[^>]*href="[^"]*\/blog\/tag\/[^"]*"[^>]*>([^<]+)<\/a>/gi;
-        let tagMatch;
-        const seenTags = new Set();
-        while ((tagMatch = tagRegex.exec(html)) !== null) {
-            const tag = tagMatch[1].trim();
-            if (tag && !seenTags.has(tag)) {
-                seenTags.add(tag);
-                result.tags.push(tag);
-            }
+            result.category = decodeHtml(categoryMatch[1]).trim();
         }
     }
 
@@ -485,7 +496,7 @@ function parseArticleContent(html) {
     if (!result.cover && contentHtml) {
         const firstImgMatch = contentHtml.match(/<img[^>]*src="([^"]+)"/i);
         if (firstImgMatch) {
-            result.cover = firstImgMatch[1];
+            result.cover = decodeHtml(firstImgMatch[1]);
         }
     }
 
@@ -505,24 +516,15 @@ function parseArticleContent(html) {
     // 9. 提取營業時間（可選）
     const hoursMatch = contentHtml.match(/營業時間[：:]\s*([^\n<]+)/);
     if (hoursMatch) {
-        result.businessHours = hoursMatch[1].trim();
+        result.businessHours = decodeHtml(hoursMatch[1]).trim();
     }
 
     // 10. 提取地址
     const addressMatch = html.match(/(?:地址|店址|地點|位置|Add|Address)[：:]\s*([^<>\n\r]+)/i);
     if (addressMatch) {
-        let addr = cleanAddress(addressMatch[1]);
+        let addr = cleanAddress(decodeHtml(addressMatch[1]));
         if (addr.length >= 3 && addr.length <= 100 && !/^\d+\./.test(addr)) {
             result.address = addr;
-        }
-    }
-
-    // Extract Tags from meta keywords (New Fix)
-    const keywordsMatch = html.match(/<meta name="keywords" content="([^"]+)"/i);
-    if (keywordsMatch) {
-        const metaTags = keywordsMatch[1].split(',').map(t => t.trim()).filter(t => t);
-        if (metaTags.length > 0) {
-            result.tags = metaTags;
         }
     }
 
@@ -542,13 +544,15 @@ function createArticle(data) {
     if (!title || !link) {
         return { success: false, error: '缺少必填欄位' };
     }
+    if (!date || isNaN(new Date(date))) {
+        return { success: false, error: '缺少發表日期或格式不對' };
+    }
 
     const tagList = typeof tags === 'string'
         ? tags.split(',').map(t => t.trim()).filter(t => t)
         : Array.isArray(tags) ? tags : [];
 
-    const articleDate = date || new Date().toISOString().split('T')[0];
-    const formattedDate = new Date(articleDate).toISOString();
+    const formattedDate = new Date(date).toISOString();
 
     // Deterministic filename for Pixnet sync
     let filename;
@@ -558,7 +562,7 @@ function createArticle(data) {
         slug = id;
         filename = `${id}.md`;
     } else {
-        slug = generateSlug(articleDate);
+        slug = generateSlug(date);
         filename = `${slug}.md`;
     }
 
@@ -567,12 +571,12 @@ function createArticle(data) {
         '---',
         `title: ${JSON.stringify(title)}`,
         `date: "${formattedDate}"`,
-        `cover: "${cover || ''}"`,
+        `cover: ${JSON.stringify(cover || '')}`,
         `tags: ${JSON.stringify(tagList)}`,
         `originalUrl: "${link}"`,
         `businessHours: ${businessHours ? JSON.stringify(businessHours) : 'null'}`,
-        `category: "${category || ''}"`,
-        address ? `address: "${address}"` : null,
+        `category: ${JSON.stringify(category || '')}`,
+        address ? `address: ${JSON.stringify(address)}` : null,
         lat ? `lat: ${lat}` : null,
         lng ? `lng: ${lng}` : null,
         '---'
@@ -594,8 +598,12 @@ function createArticle(data) {
 // Pixnet 同步
 // ============================================
 
-async function syncArticles() {
-    log('開始同步 Pixnet 文章...', 'SYNC');
+/**
+ * 預設只空跑：讀痞客邦、列出會新增哪些文章，不寫檔也不推送。
+ * write：真的寫進文章目錄；push：寫完再 commit 並推上去（要跟 write 一起給）。
+ */
+async function syncArticles({ write = false, push = false } = {}) {
+    log(write ? '開始同步 Pixnet 文章...' : '空跑：只列出會新增的文章，不寫檔也不推送', 'SYNC');
 
     const state = loadSyncState();
     const syncedIds = new Set(state.syncedArticles);
@@ -608,38 +616,50 @@ async function syncArticles() {
         const newArticles = articles.filter(a => !syncedIds.has(a.id));
         log(`新文章: ${newArticles.length} 篇`, 'INFO');
 
-        if (newArticles.length === 0) {
-            log('沒有新文章需要同步', 'INFO');
-            return { synced: 0, total: articles.length };
-        }
-
-        let successCount = 0;
+        // 先把每一篇都讀完、檢查完，再開始寫檔
+        const ready = [];
+        const missingDates = [];
         for (const article of newArticles) {
             try {
-                log(`處理: ${article.title}`, 'INFO');
-
-                // 取得完整文章內容
                 const articleHtml = await fetchUrl(article.link);
 
                 // 檢查是否受密碼保護
                 if (articleHtml.includes('此文章受密碼保護') || articleHtml.includes('請輸入密碼以查看內容') || /input\s+type=["']password["']/i.test(articleHtml)) {
                     log(`跳過受密碼保護的文章: ${article.title}`, 'WARN');
                     // 標記為已同步以免重複檢查
-                    if (!state.syncedArticles.includes(article.id)) {
-                        state.syncedArticles.push(article.id);
-                    }
+                    state.syncedArticles.push(article.id);
                     continue;
                 }
 
                 const contentInfo = parseArticleContent(articleHtml);
-
-                // Merge tags
-                if (contentInfo.tags && contentInfo.tags.length > 0) {
-                    article.tags = contentInfo.tags;
+                const date = contentInfo.date || article.date;
+                if (!date) {
+                    missingDates.push(article);
+                    continue;
                 }
-                const finalTags = article.tags;
-                const finalCategory = contentInfo.category || article.category;
+                ready.push({ ...article, date, contentInfo });
+                log(`${write ? '準備新增' : '會新增'}: ${date.slice(0, 10)} ${article.title}`, 'INFO');
 
+                // 延遲避免請求過快
+                await new Promise(r => setTimeout(r, CONFIG.requestDelayMs));
+            } catch (err) {
+                log(`讀取失敗: ${article.title}（${err.message}）`, 'ERROR');
+            }
+        }
+
+        if (missingDates.length > 0) {
+            // 用當下時間代替會讓舊文章全部排到最前面，所以整批停下，一篇都不寫
+            missingDates.forEach(a => log(`抓不到日期: ${a.title} ${a.link}`, 'ERROR'));
+            throw new Error(`有 ${missingDates.length} 篇抓不到發表日期，已停下，沒有寫入任何文章`);
+        }
+
+        if (!write) {
+            return { dryRun: true, synced: 0, wouldSync: ready.length, total: articles.length };
+        }
+
+        let successCount = 0;
+        for (const { contentInfo, ...article } of ready) {
+            try {
                 // Geocode
                 let coords = null;
                 if (contentInfo.address) {
@@ -649,35 +669,27 @@ async function syncArticles() {
                     } catch (e) { /* ignore */ }
                 }
 
-                // Convert HTML to Markdown
-                const markdownContent = htmlToMarkdown(contentInfo.contentHtml);
-
                 const result = createArticle({
                     id: article.id, // Pass ID for filename
                     title: article.title,
-                    contentHtml: markdownContent, // Pass MD instead of HTML
+                    contentHtml: htmlToMarkdown(contentInfo.contentHtml), // Pass MD instead of HTML
                     link: article.link,
                     date: article.date,
-                    category: finalCategory,
-                    tags: finalTags,
+                    category: contentInfo.category || article.category,
+                    tags: contentInfo.tags.length > 0 ? contentInfo.tags : article.tags,
                     cover: contentInfo.cover,
                     businessHours: contentInfo.businessHours,
                     address: contentInfo.address,
                     lat: coords ? coords.lat : null,
                     lng: coords ? coords.lng : null
                 });
+                if (!result.success) throw new Error(result.error);
 
-                if (result.success) {
-                    log(`已建立: ${result.file}`, 'SUCCESS');
-                    state.syncedArticles.push(article.id);
-                    successCount++;
-                }
-
-                // 延遲避免請求過快
-                await new Promise(r => setTimeout(r, 1500));
-
+                log(`已建立: ${result.file}`, 'SUCCESS');
+                state.syncedArticles.push(article.id);
+                successCount++;
             } catch (err) {
-                log(`處理失敗: ${err.message}`, 'ERROR');
+                log(`處理失敗: ${article.title}（${err.message}）`, 'ERROR');
             }
         }
 
@@ -686,12 +698,11 @@ async function syncArticles() {
 
         log(`同步完成！成功 ${successCount} 篇`, 'SUCCESS');
 
-        // 自動部署
-        if (CONFIG.autoDeploy && successCount > 0) {
+        if (push && successCount > 0) {
             await triggerDeploy();
         }
 
-        return { synced: successCount, total: articles.length };
+        return { dryRun: false, synced: successCount, total: articles.length };
 
     } catch (err) {
         log(`同步失敗: ${err.message}`, 'ERROR');
@@ -702,7 +713,7 @@ async function syncArticles() {
 async function triggerDeploy() {
     log('觸發部署...', 'SYNC');
     return new Promise((resolve) => {
-        const commands = 'git add . && git commit -m "Auto sync from Pixnet" && git push';
+        const commands = 'git add src/content/posts scripts/last_sync.json && git commit -m "Auto sync from Pixnet" && git push';
         exec(commands, { cwd: __dirname }, (error, stdout, stderr) => {
             if (error) {
                 log(`部署失敗: ${stderr || error.message}`, 'ERROR');
@@ -718,7 +729,7 @@ async function triggerDeploy() {
 // 排程器
 // ============================================
 
-function startScheduler() {
+function startScheduler(options) {
     // 每分鐘檢查是否到同步時間
     setInterval(() => {
         const now = new Date();
@@ -726,7 +737,7 @@ function startScheduler() {
         const minutes = now.getMinutes();
 
         if (hours === CONFIG.scheduledHour && minutes === CONFIG.scheduledMinute) {
-            syncArticles().catch(err => log(`定時同步失敗: ${err.message}`, 'ERROR'));
+            syncArticles(options).catch(err => log(`定時同步失敗: ${err.message}`, 'ERROR'));
         }
     }, 60 * 1000);
 
@@ -735,7 +746,7 @@ function startScheduler() {
     // 也可以設定固定間隔同步
     if (CONFIG.syncIntervalMinutes > 0) {
         setInterval(() => {
-            syncArticles().catch(err => log(`定時同步失敗: ${err.message}`, 'ERROR'));
+            syncArticles(options).catch(err => log(`定時同步失敗: ${err.message}`, 'ERROR'));
         }, CONFIG.syncIntervalMinutes * 60 * 1000);
 
         log(`間隔同步: 每 ${CONFIG.syncIntervalMinutes} 分鐘`, 'INFO');
@@ -808,7 +819,7 @@ const server = http.createServer(async (req, res) => {
     // 手動觸發同步
     if (url === '/api/sync' && req.method === 'POST') {
         try {
-            const result = await syncArticles();
+            const result = await syncArticles(serverOptions);
             sendJson(res, 200, { success: true, ...result });
         } catch (err) {
             sendJson(res, 500, { success: false, error: err.message });
@@ -831,7 +842,11 @@ const server = http.createServer(async (req, res) => {
 // 啟動
 // ============================================
 
-function startServer() {
+// 伺服器啟動時給的參數；沒給 --sync 的話，/api/sync 也只空跑
+let serverOptions = {};
+
+function startServer(options = {}) {
+    serverOptions = options;
     server.listen(CONFIG.port, () => {
         console.log('');
         console.log('='.repeat(55));
@@ -848,30 +863,46 @@ function startServer() {
         console.log('');
         console.log('='.repeat(55));
 
+        if (!options.write) {
+            log('沒有帶 --sync：不會定時同步，/api/sync 只空跑', 'INFO');
+            return;
+        }
+
         // 啟動排程
-        startScheduler();
+        startScheduler(options);
 
         // 啟動時立即執行一次同步
         log('啟動時執行同步...', 'SYNC');
-        syncArticles().catch(err => log(`啟動同步失敗: ${err.message}`, 'ERROR'));
+        syncArticles(options).catch(err => log(`啟動同步失敗: ${err.message}`, 'ERROR'));
     });
 }
 
+const USAGE = `用法：
+  node blog_sync_server.js                 空跑：列出會新增的文章，不寫檔、不推送
+  node blog_sync_server.js --sync          真的寫進文章目錄，不推送
+  node blog_sync_server.js --sync --push   寫完再推上 GitHub（會直接發布）
+  node blog_sync_server.js --serve         啟動伺服器；加上 --sync／--push 才會定時同步`;
+
 if (require.main === module) {
     const args = process.argv.slice(2);
-    if (args.includes('sync')) {
-        syncArticles()
+    const options = { write: args.includes('--sync'), push: args.includes('--push') };
+    const unknown = args.filter(a => !['--sync', '--push', '--serve'].includes(a));
+
+    if (unknown.length > 0 || (options.push && !options.write)) {
+        console.error(unknown.length > 0 ? `看不懂的參數: ${unknown.join(' ')}` : '--push 要跟 --sync 一起用');
+        console.error(USAGE);
+        process.exit(2);
+    } else if (args.includes('--serve')) {
+        startServer(options);
+    } else {
+        console.log(USAGE + '\n');
+        syncArticles(options)
             .then(result => {
-                console.log('Sync result:', result);
+                console.log('結果:', result);
                 process.exit(0);
             })
-            .catch(err => {
-                console.error('Sync failed:', err);
-                process.exit(1);
-            });
-    } else {
-        startServer();
+            .catch(() => process.exit(1));
     }
 } else {
-    module.exports = { syncArticles, startServer };
+    module.exports = { syncArticles, startServer, parsePixnetArticles, parseArticleContent };
 }

@@ -1,7 +1,7 @@
-import { getCollection } from 'astro:content';
+import { getPosts } from '../utils/collection';
 
 export async function GET() {
-    const allPosts = await getCollection('posts');
+    const allPosts = await getPosts();
     const posts = allPosts.filter(p => p.data).map(post => ({
         title: post.data.title,
         description: post.data.description,

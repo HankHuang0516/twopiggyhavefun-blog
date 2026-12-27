@@ -4,7 +4,8 @@
  * This script fetches articles from the Pixnet blog and syncs new ones
  * to the Astro blog as markdown files.
  * 
- * Usage: node pixnet_sync.js
+ * Usage: node pixnet_sync.js --sync（不帶參數不會寫檔）
+ * 平常請改用 ../blog_sync_server.js。
  * Can be scheduled via n8n Execute Command node or system cron.
  */
 
@@ -152,7 +153,7 @@ function parseArticlesFromHtml(html) {
                             link: post.post_url,
                             title: post.title,
                             category: post.category?.name || 'travel',
-                            date: post.published_at ? new Date(post.published_at * 1000).toISOString() : new Date().toISOString(),
+                            date: post.published_at ? new Date(post.published_at * 1000).toISOString() : null,
                             tags: post.tags?.map(t => t.name) || []
                         });
                     }
@@ -176,7 +177,7 @@ function parseArticlesFromHtml(html) {
                         link: link,
                         title: title.trim(),
                         category: 'travel',
-                        date: new Date().toISOString(),
+                        date: null,
                         tags: []
                     });
                 }
@@ -198,7 +199,7 @@ function parseArticlesFromHtml(html) {
                         link: link,
                         title: title.trim(),
                         category: 'travel',
-                        date: new Date().toISOString(),
+                        date: null,
                         tags: []
                     });
                 }
@@ -347,7 +348,10 @@ ${contentInfo.contentPreview}
 /**
  * Main sync function
  */
-async function syncArticles() {
+async function syncArticles({ write = false } = {}) {
+    if (!write) {
+        throw new Error('沒有帶 --sync，不寫檔。要先看會新增哪些文章，用 node blog_sync_server.js');
+    }
     console.log('='.repeat(50));
     console.log('Pixnet Blog Sync - Starting at', new Date().toISOString());
     console.log('='.repeat(50));
@@ -375,6 +379,13 @@ async function syncArticles() {
         if (newArticles.length === 0) {
             console.log('\nNo new articles found. Sync complete.');
             return { synced: 0, total: articles.length };
+        }
+
+        // 抓不到日期就整批停下，不用當下時間代替
+        const missingDates = newArticles.filter(a => !a.date);
+        if (missingDates.length > 0) {
+            missingDates.forEach(a => console.error(`抓不到日期: ${a.title} ${a.link}`));
+            throw new Error(`有 ${missingDates.length} 篇抓不到發表日期，沒有寫入任何文章；改用 node blog_sync_server.js --sync`);
         }
 
         // Process each new article
@@ -446,7 +457,7 @@ async function syncArticles() {
 
 // Run if called directly
 if (require.main === module) {
-    syncArticles()
+    syncArticles({ write: process.argv.includes('--sync') })
         .then(result => {
             console.log('\nResult:', JSON.stringify(result));
             process.exit(0);
