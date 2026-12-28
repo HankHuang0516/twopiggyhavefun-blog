@@ -19,6 +19,8 @@ jobs:
       
       - name: Install, build, and upload your site
         uses: withastro/action@v2
+        env:
+          PUBLIC_EDITOR_API: ${{ vars.EDITOR_API }}
 
   deploy:
     needs: build
