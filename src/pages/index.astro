@@ -2,7 +2,7 @@
 import Layout from '../layouts/Layout.astro';
 import Sidebar from '../components/Sidebar.astro';
 import PostCard from '../components/PostCard.astro';
-import { getCollection } from 'astro:content';
+import { getPosts } from '../utils/collection';
 
 // Helper to fix image paths
 const BASE_URL = '';
@@ -16,7 +16,7 @@ function fixImagePath(src: string | undefined): string {
 }
 
 // Get all posts
-const posts = (await getCollection('posts')).filter(p => p.data);
+const posts = await getPosts();
 // Sort: pinned first, then by date desc
 posts.sort((a, b) => {
     const pa = a.data?.pinned ? 1 : 0;

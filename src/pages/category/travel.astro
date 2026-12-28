@@ -1,10 +1,10 @@
 ---
 import Layout from '../../layouts/Layout.astro';
 import InteractiveMap from '../../components/InteractiveMap.astro';
-import { getCollection } from 'astro:content';
+import { getPosts } from '../../utils/collection';
 
 // Fetch and filter travel posts
-const allPosts = await getCollection('posts');
+const allPosts = await getPosts();
 const travelPosts = allPosts.filter(post => {
     if (!post.data) return false;
     const categories = [post.data.category, ...(post.data.tags || [])].join(' ');

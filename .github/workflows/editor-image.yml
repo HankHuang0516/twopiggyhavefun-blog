@@ -1,0 +1,26 @@
+name: Editor image
+on:
+  push: { paths: [deploy/**, article_api_server.js, admin_auth.js, package.json, package-lock.json, .github/workflows/editor-image.yml] }
+permissions: { contents: read }
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout-cone-mode: false, sparse-checkout: "/package.json\n/package-lock.json\n/article_api_server.js\n/admin_auth.js\n/deploy/\n/src/content/posts/" }
+      - run: docker build -t editor -f deploy/editor.Dockerfile .
+      - name: 沒給密碼不啟動
+        run: if docker run --rm editor; then exit 1; fi
+      - name: 限 200 MB 跑起來，健康檢查、登入、讀文章
+        run: |
+          set -euo pipefail
+          sudo chown -R 1000:1000 src/content/posts
+          docker run -d --name editor-ci --memory 200m --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:3456:3456 -v "$PWD/src/content/posts:/app/src/content/posts" -e AUTH_PASSWORD=ci-only editor
+          for i in $(seq 20); do curl -fsS localhost:3456/api/auth/status && break; sleep 1; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:3456/api/posts)" = 401
+          test "$(curl -fsS -H 'Authorization: Bearer ci-only' localhost:3456/api/posts | jq length)" = "$(ls src/content/posts/*.md | wc -l)"
+          docker exec editor-ci sh -c 'touch src/content/posts/ci-write-test && rm src/content/posts/ci-write-test'
+          docker stats --no-stream editor-ci; docker images editor
+          test -z "$(docker exec editor-ci sh -c 'find /app -name ".env*" -not -path "*/node_modules/*"')"
+          time docker stop editor-ci
