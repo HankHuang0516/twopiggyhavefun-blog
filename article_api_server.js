@@ -15,7 +15,9 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const { OAuth } = require('oauth');
+const crypto = require('crypto');
 const matter = require('gray-matter');
+const { createAdminAuth } = require('./admin_auth.js');
 
 // 初始化 Express
 const app = express();
@@ -25,11 +27,14 @@ const DIST_DIR = path.join(__dirname, 'dist');
 const VERSION = "20260125-Refactor-Express";
 
 // 網誌設定
-const AUTH_PASSWORD = process.env.AUTH_PASSWORD || 'asasas123';
+const adminAuth = createAdminAuth({ password: process.env.AUTH_PASSWORD });
+const requireAdmin = adminAuth.requireAdmin;
 const GIT_TOKEN = process.env.GIT_TOKEN || '';
 const GIT_REPO = 'HankHuang0516/twopiggyhavefun-blog';
 
 // ==================== Middleware ====================
+// Railway 的 X-Forwarded-For 是 [客戶端, 邊緣節點]，要信任兩層 req.ip 才是客戶端
+app.set('trust proxy', 2);
 app.use(cors());
 app.use(express.json({ limit: '50mb' })); // 支援大 payload
 
@@ -49,7 +54,8 @@ let oauthTokens = {
     accessToken: process.env.FLICKR_OAUTH_TOKEN || '',
     accessTokenSecret: process.env.FLICKR_OAUTH_TOKEN_SECRET || ''
 };
-let tempRequestTokens = {};
+const OAUTH_STATE_MS = 10 * 60 * 1000;
+const pendingAuth = new Map(); // 一次性 state → { token, tokenSecret, expires }
 
 // ==================== Helper Functions ====================
 
@@ -145,16 +151,6 @@ function slugify(text) {
         .replace(/-+$/, '');
 }
 
-// Auth Helper
-function checkAuth(req, res) {
-    const authHeader = req.headers.authorization;
-    if (authHeader !== `Bearer ${AUTH_PASSWORD}`) {
-        res.status(401).json({ error: 'Unauthorized' });
-        return false;
-    }
-    return true;
-}
-
 // ==================== Flickr Auth Routes ====================
 
 // 檢查授權狀態
@@ -166,11 +162,8 @@ app.get('/api/auth/status', (req, res) => {
     });
 });
 
-// 信任 Proxy (Railway Load Balancer)
-app.set('trust proxy', 1);
-
 // 開始 OAuth 流程
-app.get('/api/auth/start', (req, res) => {
+app.get('/api/auth/start', requireAdmin, (req, res) => {
     const missing = [];
     if (!process.env.FLICKR_API_KEY) missing.push('FLICKR_API_KEY');
     if (!process.env.FLICKR_API_SECRET) missing.push('FLICKR_API_SECRET');
@@ -185,27 +178,36 @@ app.get('/api/auth/start', (req, res) => {
     const isRailway = host && host.includes('railway.app');
     const protocol = isRailway ? 'https' : (req.headers['x-forwarded-proto'] || 'http');
 
-    const callbackUrl = `${protocol}://${host}/api/auth/callback`;
-    console.log(`[OAuth] Starting auth with callback: ${callbackUrl}`);
+    // Flickr 轉回來時不會帶登入資料，用只有這次登入拿得到的一次性 state 驗證
+    const state = crypto.randomBytes(32).toString('hex');
+    const callbackUrl = `${protocol}://${host}/api/auth/callback/${state}`;
+    console.log('[OAuth] Starting auth');
 
     oauth.getOAuthRequestToken({ oauth_callback: callbackUrl }, (error, token, tokenSecret) => {
         if (error) {
             console.error('OAuth Request Token Error:', error);
             return res.status(500).json({ error: '無法開始授權流程 (OAuth Request Failed)' });
         }
-        tempRequestTokens[token] = tokenSecret;
+        for (const [key, p] of pendingAuth) {
+            if (p.expires <= Date.now()) pendingAuth.delete(key);
+        }
+        pendingAuth.set(state, { token, tokenSecret, expires: Date.now() + OAUTH_STATE_MS });
         res.json({ authUrl: `https://www.flickr.com/services/oauth/authorize?oauth_token=${token}&perms=delete` });
     });
 });
 
 // OAuth Callback
-app.get('/api/auth/callback', (req, res) => {
+app.get('/api/auth/callback/:state', (req, res) => {
     const { oauth_token, oauth_verifier } = req.query;
-    const tokenSecret = tempRequestTokens[oauth_token];
+    const pending = pendingAuth.get(req.params.state);
+    pendingAuth.delete(req.params.state); // 不管成不成功都只能用一次
 
-    if (!tokenSecret) return res.status(400).send('無效的授權請求');
+    if (!pending || pending.expires <= Date.now() || pending.token !== oauth_token) {
+        return res.status(400).send('無效的授權請求');
+    }
+    res.set('Cache-Control', 'no-store');
 
-    oauth.getOAuthAccessToken(oauth_token, tokenSecret, oauth_verifier, (error, accessToken, accessTokenSecret) => {
+    oauth.getOAuthAccessToken(oauth_token, pending.tokenSecret, oauth_verifier, (error, accessToken, accessTokenSecret) => {
         if (error) {
             console.error('OAuth Access Token Error:', error);
             return res.status(500).send('授權失敗');
@@ -213,7 +215,6 @@ app.get('/api/auth/callback', (req, res) => {
 
         oauthTokens.accessToken = accessToken;
         oauthTokens.accessTokenSecret = accessTokenSecret;
-        delete tempRequestTokens[oauth_token];
 
         console.log('✅ Flickr 授權成功！');
 
@@ -239,9 +240,7 @@ app.get('/api/auth/callback', (req, res) => {
 // ==================== Flickr Proxy Routes (Authenticated) ====================
 
 // 取得相簿列表
-app.get('/api/flickr/albums', (req, res) => {
-    if (!checkAuth(req, res)) return;
-
+app.get('/api/flickr/albums', requireAdmin, (req, res) => {
     if (!oauthTokens.accessToken) return res.status(401).json({ error: '尚未授權 Flickr (需 OAuth)' });
 
     let url = `https://api.flickr.com/services/rest/?method=flickr.photosets.getList&api_key=${process.env.FLICKR_API_KEY}&format=json&nojsoncallback=1&primary_photo_extras=url_m`;
@@ -267,9 +266,7 @@ app.get('/api/flickr/albums', (req, res) => {
 });
 
 // 取得最近相片
-app.get('/api/flickr/recent', (req, res) => {
-    if (!checkAuth(req, res)) return;
-
+app.get('/api/flickr/recent', requireAdmin, (req, res) => {
     if (!oauthTokens.accessToken) return res.status(401).json({ error: '尚未授權 Flickr (需 OAuth)' });
 
     let url = `https://api.flickr.com/services/rest/?method=flickr.people.getPublicPhotos&api_key=${process.env.FLICKR_API_KEY}&format=json&nojsoncallback=1&extras=url_m,url_o,date_upload`;
@@ -286,9 +283,7 @@ app.get('/api/flickr/recent', (req, res) => {
 });
 
 // 取得單一相簿內容 (Proxy)
-app.get('/api/flickr/album/:id/photos', (req, res) => {
-    if (!checkAuth(req, res)) return;
-
+app.get('/api/flickr/album/:id/photos', requireAdmin, (req, res) => {
     const { id } = req.params;
 
     // 如果沒有 Token，嘗試用公開 API (但不保證能讀取)
@@ -314,9 +309,7 @@ app.get('/api/flickr/album/:id/photos', (req, res) => {
 app.get('/api/health', (req, res) => res.json({ status: 'ok', version: VERSION }));
 
 // 建立/更新文章
-app.post('/api/article', async (req, res) => {
-    if (!checkAuth(req, res)) return;
-
+app.post('/api/article', requireAdmin, async (req, res) => {
     try {
         const { title, content, category, tags, slug: userSlug, date, coverImage } = req.body;
         if (!title || !content) return res.status(400).json({ error: 'Missing title or content' });
@@ -359,9 +352,7 @@ input_slug: "${slug}"`;
 });
 
 // 置頂/取消置頂文章（surgical frontmatter rewrite — only touches the `pinned` line）
-app.patch('/api/article/:slug/pin', async (req, res) => {
-    if (!checkAuth(req, res)) return;
-
+app.patch('/api/article/:slug/pin', requireAdmin, async (req, res) => {
     const { slug } = req.params;
     const filename = slug.endsWith('.md') ? slug : `${slug}.md`;
     const filePath = path.join(POSTS_DIR, filename);
@@ -389,9 +380,7 @@ app.patch('/api/article/:slug/pin', async (req, res) => {
 });
 
 // 刪除文章
-app.delete('/api/posts/:filename', async (req, res) => {
-    if (!checkAuth(req, res)) return;
-
+app.delete('/api/posts/:filename', requireAdmin, async (req, res) => {
     const { filename } = req.params;
     const filePath = path.join(POSTS_DIR, filename);
 
@@ -407,9 +396,7 @@ app.delete('/api/posts/:filename', async (req, res) => {
 });
 
 // 讀取單一文章
-app.get('/api/posts/:slug', (req, res) => {
-    if (!checkAuth(req, res)) return;
-
+app.get('/api/posts/:slug', requireAdmin, (req, res) => {
     const { slug } = req.params;
     // Client might send slug or filename (with .md). Handle both.
     const filename = slug.endsWith('.md') ? slug : `${slug}.md`;
@@ -437,9 +424,7 @@ app.get('/api/posts/:slug', (req, res) => {
 });
 
 // 檢測 Ghost Articles (Remote exists, Local missing)
-app.get('/api/ghosts', async (req, res) => {
-    if (!checkAuth(req, res)) return;
-
+app.get('/api/ghosts', requireAdmin, async (req, res) => {
     try {
         // 1. Fetch Remote list
         const remoteUrl = 'https://twopiggyhavefun.uk/search.json';
@@ -484,9 +469,7 @@ app.get('/api/ghosts', async (req, res) => {
     }
 });
 
-app.delete('/api/ghosts/:slug', async (req, res) => {
-    if (!checkAuth(req, res)) return;
-
+app.delete('/api/ghosts/:slug', requireAdmin, async (req, res) => {
     const { slug } = req.params;
     const filename = slug.endsWith('.md') ? slug : `${slug}.md`;
 
@@ -506,9 +489,7 @@ app.delete('/api/ghosts/:slug', async (req, res) => {
 });
 
 // 讀取文章 (List)
-app.get('/api/posts', (req, res) => {
-    if (!checkAuth(req, res)) return;
-
+app.get('/api/posts', requireAdmin, (req, res) => {
     try {
         if (!fs.existsSync(POSTS_DIR)) return res.json([]);
         const files = fs.readdirSync(POSTS_DIR).filter(f => f.endsWith('.md'));
@@ -543,4 +524,5 @@ app.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);
     console.log(`Version: ${VERSION}`);
     console.log(`OAuth Enabled: ${!!oauthTokens.accessToken}`);
+    if (!adminAuth.enabled) console.warn('⚠️ AUTH_PASSWORD 未設定，後台關閉');
 });

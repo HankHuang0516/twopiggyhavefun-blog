@@ -853,6 +853,16 @@ import { PIXNET_CATEGORY_HIERARCHY } from '../utils/categories';
                 showLoading(false);
                 return;
             }
+            if (res.status === 429 || res.status === 503) {
+                const { error } = await res.json();
+                if (!isAutoLogin) {
+                    localStorage.removeItem('editor_password');
+                    alert(error);
+                }
+                showLogin();
+                showLoading(false);
+                return;
+            }
             if (!res.ok) throw new Error('API Error');
 
             allPosts = await res.json();

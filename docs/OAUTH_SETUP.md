@@ -5,14 +5,20 @@
 ## 使用步驟
 
 1.  **啟動授權**:
-    開啟瀏覽器訪問: `https://twopiggyhavefun-blog-production.up.railway.app/api/auth/start`
-    (本地開發用: `http://localhost:3456/api/auth/start`)
+    這個網址要帶後台登入資料，不能直接用瀏覽器打開。先登入 `/editor/`，在同一頁的主控台執行：
+    ```js
+    fetch('https://twopiggyhavefun-blog-production.up.railway.app/api/auth/start', {
+        headers: { Authorization: `Bearer ${localStorage.getItem('editor_password')}` }
+    }).then(r => r.json()).then(r => console.log(r.authUrl || r.error))
+    ```
+    打開印出來的網址，10 分鐘內完成授權，每個網址只能用一次。
+    (本地開發把網域換成 `http://localhost:3456`)
 
 2.  **Flickr 登入與授權**:
     系統會導向 Flickr，請點擊 "OK, I'll allow it"。
 
 3.  **取得 Token**:
-    授權後會跳轉回 `/api/auth/callback`，畫面會顯示：
+    授權後會跳轉回 `/api/auth/callback/…`，畫面會顯示：
     > ✅ Flickr 授權成功！
     > FLICKR_OAUTH_TOKEN=...
     > FLICKR_OAUTH_TOKEN_SECRET=...

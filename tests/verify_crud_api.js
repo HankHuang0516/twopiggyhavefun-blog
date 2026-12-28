@@ -5,6 +5,9 @@
  */
 const http = require('http');
 
+// 沒指定就每次隨機產生，下面啟動的測試伺服器會用同一個值
+process.env.AUTH_PASSWORD ||= require('crypto').randomUUID();
+
 const PORT = 3456;
 const BASE_URL = `http://localhost:${PORT}`;
 
@@ -57,7 +60,7 @@ function request(path, method = 'GET', body = null) {
             method: method,
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': 'Bearer asasas123'
+                'Authorization': `Bearer ${process.env.AUTH_PASSWORD}`
             }
         };
 

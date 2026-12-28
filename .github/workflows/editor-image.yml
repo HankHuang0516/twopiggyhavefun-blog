@@ -1,6 +1,6 @@
 name: Editor image
 on:
-  push: { paths: [deploy/**, article_api_server.js, package.json, package-lock.json, .github/workflows/editor-image.yml] }
+  push: { paths: [deploy/**, article_api_server.js, admin_auth.js, package.json, package-lock.json, .github/workflows/editor-image.yml] }
 permissions: { contents: read }
 jobs:
   image:
@@ -8,7 +8,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with: { sparse-checkout-cone-mode: false, sparse-checkout: "/package.json\n/package-lock.json\n/article_api_server.js\n/deploy/\n/src/content/posts/" }
+        with: { sparse-checkout-cone-mode: false, sparse-checkout: "/package.json\n/package-lock.json\n/article_api_server.js\n/admin_auth.js\n/deploy/\n/src/content/posts/" }
       - run: docker build -t editor -f deploy/editor.Dockerfile .
       - name: 沒給密碼不啟動
         run: if docker run --rm editor; then exit 1; fi

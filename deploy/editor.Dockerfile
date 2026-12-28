@@ -8,7 +8,7 @@ COPY package.json package-lock.json ./
 RUN node -e 'const fs=require("fs"),p=require("./package.json"),need=["cors","dotenv","express","gray-matter","oauth"];p.dependencies=Object.fromEntries(need.map(n=>{if(!p.dependencies[n])throw Error("missing "+n);return[n,p.dependencies[n]]}));delete p.devDependencies;delete p.scripts;fs.writeFileSync("package.json",JSON.stringify(p))' \
  && npm install --omit=dev --ignore-scripts --no-audit --no-fund \
  && npm cache clean --force
-COPY article_api_server.js ./
+COPY article_api_server.js admin_auth.js ./
 RUN mkdir -p src/content/posts && chown -R node:node src
 ENV NODE_ENV=production MALLOC_ARENA_MAX=2 PORT=3456
 USER node
