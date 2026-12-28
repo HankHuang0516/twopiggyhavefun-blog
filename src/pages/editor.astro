@@ -364,9 +364,10 @@ import { PIXNET_CATEGORY_HIERARCHY } from '../utils/categories';
     import TurndownService from 'turndown';
 
     // --- Configuration ---
-    const RAILWAY_API = 'https://twopiggyhavefun-blog-production.up.railway.app';
+    // 後台搬家時在 repo 變數 EDITOR_API 填新網址（https://開頭、結尾不加斜線）；沒填就用原本的
+    const EDITOR_API = import.meta.env.PUBLIC_EDITOR_API || 'https://twopiggyhavefun-blog-production.up.railway.app';
     const isLocalDev = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-    const API_BASE = isLocalDev ? 'http://localhost:3456' : RAILWAY_API;
+    const API_BASE = isLocalDev ? 'http://localhost:3456' : EDITOR_API;
     
     let currentSlug = null;
     let allPosts = [];
